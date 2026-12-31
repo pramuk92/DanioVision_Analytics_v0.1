@@ -30,3 +30,11 @@ Tests generate small in-memory synthetic recordings. They cover import, assignme
 - For publication, independently review the statistical plan, validate all metric definitions against DanioVision configuration (especially nominal versus valid tracking duration), confirm phase boundaries, and predefine primary endpoints and multiplicity handling.
 
 Final automated run: **9 tests passed** (22.5 seconds), including the headless Streamlit run and the report/figure exports. No failing tests remained at packaging time.
+
+## v0.2 validation — December 31, 2026
+
+- Full real workbook successfully reloaded (525,408 rows, nine recognized metrics).
+- First 96-well recording used for an illustrative detector run: radius 5, robust z 8, absolute excess 100 distance units/min, no hard limit. Six candidate intervals were flagged; none were removed by default, and the values matched the original exactly. These candidates have not been verified as artifacts; the settings are not biologically validated.
+- Simulated review of one candidate as Exclude: exactly one more missing measurement, and all 96 whole-recording rate endpoints remained eligible at 95% observed coverage. No actual experimental decision or biological inference was made.
+- 16 tests passed, including existing regression checks, hard limit and override, zero MAD, manual interval exclusion, guarded interpolation, no interpolation across defined phase boundaries, observed versus usable coverage, partial rate, square/round plate maps and headless dashboard scan-to-export. Test duration ~20.3 s in the test environment.
+- Browser rendering on the user's hosted Streamlit app and actual genotype data have not been tested. No GitHub changes or external deployment performed. Original recording remains private and is not included.

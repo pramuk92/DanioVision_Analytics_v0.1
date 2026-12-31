@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.streamlit/secrets.toml
+*.xlsx
+*.xls
+*.csv
+*.pdf
+*.png
+*.svg
+*.zip
+analysis_exports/
+data/
+.pytest_cache/
+.DS_Store

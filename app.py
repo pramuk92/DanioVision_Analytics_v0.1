@@ -12,6 +12,8 @@ from modules.preprocessing import analyze, qc, validate_phases
 from modules.statistics import statistics
 from modules.visualization import time_plot, endpoint_plot, phase_plot, heatmap, plate_map
 from modules.exports import report, bundle
+from modules.artifacts import detect, correct
+from modules.qc_ui import artifact_controls, parse_schedule
 
 st.set_page_config(page_title='DanioVision Analytics',page_icon='🐟',layout='wide')
 st.markdown('''
@@ -21,7 +23,7 @@ st.markdown('''
 div[data-testid="stHorizontalBlock"] button {min-height:2.25rem}
 </style>''',unsafe_allow_html=True)
 st.title('DanioVision Analytics')
-st.caption('Larval zebrafish behavioral analysis · v0.1 · session-local processing')
+st.caption('Larval zebrafish behavioral analysis · v0.2 · session-local processing')
 st.sidebar.header('Recording data')
 uploads=st.sidebar.file_uploader('DanioVision Analysis XLSX',type=['xlsx'],accept_multiple_files=True)
 if st.sidebar.button('Clear session'):
@@ -40,7 +42,7 @@ if st.sidebar.button('Load recordings',disabled=not uploads,type='primary'):
             df=pd.concat(frames,ignore_index=True)
             st.session_state['df']=df; st.session_state['defs']=definitions; st.session_state['fingerprints']=fingerprints
             st.session_state['assign']=assignment_table(df); st.session_state['revision']=st.session_state.get('revision',0)+1
-            st.session_state['saved_settings']={}; st.session_state.pop('output',None)
+            st.session_state['saved_settings']={}; st.session_state.pop('output',None); st.session_state.pop('artifact_preview',None); st.session_state.pop('artifact_reviews',None)
     except Exception as e: st.error(str(e))
 if 'df' not in st.session_state:
     st.info('Upload one or more unmodified DanioVision Analysis Excel files, then select Load recordings.')
@@ -59,7 +61,7 @@ if st.sidebar.button('Restore',disabled=config_upload is None):
     try:
         new,settings=restore_config(config_upload.getvalue(),a)
         if settings.get('fingerprints')!=st.session_state.fingerprints: raise ValueError('Workbook fingerprints do not match.')
-        st.session_state.saved_settings=settings; change(new)
+        st.session_state.saved_settings=settings; st.session_state.artifact_reviews={settings.get('metric',''):dict(settings.get('artifact',{}).get('decisions',{}))}; st.session_state.pop('artifact_preview',None); change(new)
     except Exception as e: st.sidebar.error(str(e))
 
 setup,analysis_tab=st.tabs(['1 · Experimental setup','2 · Analysis & export'])
@@ -70,6 +72,10 @@ with setup:
     st.subheader('Plate and experimental groups')
     plate=st.selectbox('Plate format',[96,48,24,12],index=[96,48,24,12].index(default('plate',96)),key=key('plate'))
     nr,nc={96:(8,12),48:(6,8),24:(4,6),12:(3,4)}[plate]
+    shape=st.radio('Well shape',['Square','Round'],index=['Square','Round'].index(default('shape','Square')),horizontal=True,key=key('shape'))
+    corner='5px' if shape=='Square' else '50%'
+    st.markdown(f'<style>div[class*="st-key-{rev}_well_"] button {{border-radius: {corner}; min-height: 2.8rem;}}</style>',unsafe_allow_html=True)
+    st.caption('Well shape changes the display only; statistics and well IDs are identical.')
     rec_options=list(a.recording.unique())
     rec=st.selectbox('Recording / plate',rec_options,index=rec_options.index(default('active_recording',rec_options[0])) if default('active_recording',rec_options[0]) in rec_options else 0,key=key('rec'))
     st.session_state.saved_settings['active_recording']=rec
@@ -86,13 +92,13 @@ with setup:
             for i,c in enumerate(st.columns(min(6,len(groups)-offset))):
                 g=groups[offset+i]; n=int((a.group.eq(g)&~a.excluded).sum())
                 colors[g]=c.color_picker(f'{g} · n={n}',value=default('colors',{}).get(g,palette[(offset+i)%len(palette)]),key=key('color_'+g))
-    st.session_state.saved_settings.update(plate=plate,group_text=group_text,colors=colors)
+    st.session_state.saved_settings.update(plate=plate,shape=shape,group_text=group_text,colors=colors)
     st.write('**Assign wells**')
     actions=groups+['Unassigned','Exclude']
     action=st.selectbox('Click a well to assign / exclude',actions,index=actions.index(default('active_action',actions[0])) if default('active_action',actions[0]) in actions else 0,key=key('action'))
     st.session_state.saved_settings['active_action']=action
     mapped=rec_a.set_index('well')
-    symbols={g:['🔵','🟠','🟢','🟣','🟡','🟤','🔴','⚫'][i%8] for i,g in enumerate(groups)}
+    symbols={g:(['🟦','🟧','🟩','🟪','🟨','🟫','🟥','⬛'] if shape=='Square' else ['🔵','🟠','🟢','🟣','🟡','🟤','🔴','⚫'])[i%8] for i,g in enumerate(groups)}
     st.caption('  ·  '.join([f'{symbols[g]} {g}' for g in groups]+['⬜ unassigned','✕ excluded','— not recorded']))
     def apply_wells(selected):
         new=a.copy(); mask=new.recording.eq(rec)&new.well.isin(selected)
@@ -102,24 +108,25 @@ with setup:
             new.loc[mask,['group','excluded','reason']]=['',False,'']
         else: new.loc[mask,['group','excluded','reason']]=[action,False,'']
         # Preserve interface settings across assignment reruns.
-        st.session_state.saved_settings.update(plate=plate,group_text=group_text,colors=colors)
+        st.session_state.saved_settings.update(plate=plate,shape=shape,group_text=group_text,colors=colors)
         change(new)
     for r in range(nr):
         columns=st.columns(nc)
         for c in range(nc):
             w=f'{chr(65+r)}{c+1}'; exists=w in mapped.index
             if exists:
-                row=mapped.loc[w]; symbol='✕' if row.excluded else symbols.get(row.group,'⬜')
+                row=mapped.loc[w]; symbol='✕' if row.excluded else symbols.get(row.group,'⬜' if shape=='Square' else '⚪')
             else: symbol='—'
             if columns[c].button(f'{symbol} {w}',key=key('well_'+w),disabled=not exists,use_container_width=True): apply_wells([w])
     with st.expander('Colored plate map preview'):
         if st.button('Render plate map'):
-            fig=plate_map(a,rec,nr,nc,colors); st.pyplot(fig); plt.close(fig)
+            fig=plate_map(a,rec,nr,nc,colors,shape); st.pyplot(fig); plt.close(fig)
     bulk=st.multiselect('Bulk select wells',list(rec_a.well),key=key('bulk'))
     if st.button('Apply selected wells',disabled=not bulk): apply_wells(bulk)
     with st.expander('Import or edit assignments / batch IDs',expanded=True):
-        st.caption('Batch = independent biological replicate or clutch. Multiple plates from the same clutch should share a batch ID. Blank means unknown.')
-        batch=st.text_input('Batch ID for this recording',key=key('batch'))
+        st.caption('Batch = independent biological replicate (e.g. one parental cross/clutch recorded together). PCR runs and gels are NOT behavioral batches. Multiple plates from the same clutch share a batch ID. Blank means unknown.')
+        existing=rec_a.batch.replace('',pd.NA).dropna().unique()
+        batch=st.text_input('Batch ID for this recording',value=str(existing[0]) if len(existing)==1 else '',key=key('batch_'+rec))
         if st.button('Set batch for all wells in this recording',disabled=not batch.strip()):
             new=a.copy(); new.loc[new.recording.eq(rec),'batch']=batch.strip(); change(new)
         if st.button('Use existing treatment column as group for this recording'):
@@ -129,7 +136,7 @@ with setup:
         if st.button('Apply import',disabled=file is None):
             try:
                 imported=pd.read_csv(file,dtype=str) if file.name.lower().endswith('.csv') else pd.read_excel(file,dtype=str)
-                st.session_state.saved_settings.update(plate=plate,group_text=group_text,colors=colors)
+                st.session_state.saved_settings.update(plate=plate,shape=shape,group_text=group_text,colors=colors)
                 change(apply_import(a,imported,rec))
             except Exception as e: st.error(str(e))
         edited=st.data_editor(rec_a,hide_index=True,disabled=['animal','recording','well','treatment'],key=key('editor'),use_container_width=True)
@@ -163,17 +170,23 @@ with analysis_tab:
             lines=[]; t=origin
             for _ in range(repeats):
                 lines.extend([f'{t:g}, {t+light:g}, Light',f'{t+light:g}, {t+light+dark:g}, Dark']); t+=light+dark
-            st.session_state.saved_settings.update(plate=plate,group_text=group_text,colors=colors,metric=metric,start=start,end=end,bin_min=bin_min,schedule='\n'.join(lines),recordings=recording_list)
+            st.session_state.saved_settings.update(plate=plate,shape=shape,group_text=group_text,colors=colors,metric=metric,start=start,end=end,bin_min=bin_min,schedule='\n'.join(lines),recordings=recording_list)
             st.session_state.revision+=1; st.rerun()
     c1,c2,c3=st.columns(3)
     band=c1.selectbox('Time-series error band',['SEM','SD','None'],index=['SEM','SD','None'].index(default('band','SEM')),key=key('band'))
     individual=c2.checkbox('Individual trajectories',value=default('individual',False),key=key('individual'))
     batch_mode=c3.checkbox('Independent-batch analysis',value=default('batch_mode',len(recording_list)>1),key=key('batch_mode'))
     if batch_mode: st.info('Inference uses paired independent batch means; error bands are across batch means. At least 2 complete batches per contrast are required (3+ recommended).')
-    else: st.warning('Single-batch exploratory inference assumes individual larvae are independent. Do not pool independent experiments as if they were one batch.')
+    if len(included):
+        with st.expander('Included larvae by group and batch'):
+            st.dataframe(included.assign(batch=included.batch.replace('', '(unassigned)')).groupby(['batch','group']).size().unstack(fill_value=0),use_container_width=True)
+    if not batch_mode: st.warning('Single-batch exploratory inference treats larvae as observations within this clutch. It cannot establish reproducibility across clutches. Do not pool independent experiments as if they were one batch.')
+    with st.expander('How to use batch IDs'):
+        st.markdown('**One clutch:** enter a batch ID (e.g. Batch_1) in Experimental setup and leave independent-batch analysis unchecked. PCR/gel runs from the same behavioral plate do not change the batch.\n\n**Replicated clutches:** assign Batch_1, Batch_2, Batch_3 to their respective wells, select those recordings, and enable independent-batch analysis. Each group is averaged within each batch, then matched group differences are tested across batches. A batch must contain both compared groups; 2 pairs is the mathematical minimum, not adequate evidence of reproducibility. Aim for independently planned replicate experiments.')
     method=st.selectbox('Pairwise method (single batch)',['Welch t','Mann–Whitney U'],index=['Welch t','Mann–Whitney U'].index(default('method','Welch t')),disabled=batch_mode,key=key('method'))
     overall=st.selectbox('Omnibus method (single batch)',['Welch ANOVA','ANOVA','Kruskal–Wallis'],index=['Welch ANOVA','ANOVA','Kruskal–Wallis'].index(default('overall','Welch ANOVA')),disabled=batch_mode,key=key('overall'))
-    settings=dict(active_recording=rec,active_action=action,plate=plate,group_text=group_text,colors=colors,metric=metric,recordings=recording_list,start=start,end=end,bin_min=bin_min,schedule=schedule,band=band,individual=individual,batch_mode=batch_mode,method=method,overall=overall,fingerprints=st.session_state.fingerprints)
+    artifact_opts,decisions=artifact_controls(df,metric,rule,recording_list,schedule,saved,key)
+    settings=dict(active_recording=rec,active_action=action,plate=plate,shape=shape,artifact={**artifact_opts,'decisions':decisions},group_text=group_text,colors=colors,metric=metric,recordings=recording_list,start=start,end=end,bin_min=bin_min,schedule=schedule,band=band,individual=individual,batch_mode=batch_mode,method=method,overall=overall,fingerprints=st.session_state.fingerprints)
     st.session_state.saved_settings=settings
     config=encode_config(a,{k:v for k,v in settings.items() if k not in ['active_recording','active_action']})
     with st.expander('Pre-analysis quality control'):
@@ -183,26 +196,49 @@ with analysis_tab:
     st.download_button('Save reusable configuration',config,'analysis_configuration.json','application/json')
     if st.button('Run analysis',type='primary',disabled=included.empty):
         try:
-            phases=validate_phases([(float(x.split(',')[0])*60,float(x.split(',')[1])*60,x.split(',')[2].strip().title()) for x in schedule.splitlines() if x.strip()])
+            phases=parse_schedule(schedule)
             if not batch_mode and (included.recording.nunique()>1 or included.batch.replace('',pd.NA).nunique()>1): raise ValueError('Multiple recordings or batches: enable independent-batch analysis, or select one recording.')
             if batch_mode and included.batch.eq('').any(): raise ValueError('Specify independent batch IDs for all included wells.')
+            if batch_mode and included.batch.nunique()<2: raise ValueError('Independent-batch analysis requires at least two independent batch IDs. For a single clutch, uncheck it.')
             with st.spinner('Aggregating larvae and computing statistics…'):
-                data=df[df.recording.isin(recording_list)]
-                ts,whole,phase=analyze(data,selected,metric,rule,start*60,end*60,bin_min*60,phases)
-                if not whole.value.notna().any(): raise ValueError('No complete animal endpoints for this interval. Check coverage or choose a shorter window.')
-                desc,pairs,omnibus=statistics(whole,phase,rule,method,overall,batch_mode)
-                quality=qc(data,metric).merge(selected[['animal','group','excluded','reason']],on='animal')
-                short_metric=metric.replace(' | ',' · ')
+                data=df.loc[df.recording.isin(recording_list),['animal','recording','well','start','end',metric]]
+                flags=detect(data,metric,rule,phases,artifact_opts)
+                clean,audit=correct(data,metric,rule,phases,artifact_opts,flags,decisions)
+                min_cov=artifact_opts['min_coverage']/100
+                rate=artifact_opts['rate_mode']
+                effective_rule='weighted_mean' if rate else rule
+                ts,whole,phase=analyze(clean,selected,metric,rule,start*60,end*60,bin_min*60,phases,min_cov,rate)
+                if not whole.value.notna().any(): raise ValueError('No eligible animal endpoints for this interval. Check coverage, artifact decisions or choose a shorter window.')
+                desc,pairs,omnibus=statistics(whole,phase,effective_rule,method,overall,batch_mode)
+                quality=qc(clean,metric).merge(selected[['animal','group','excluded','reason']],on='animal')
+                raw_quality=qc(data,metric)
+                quality=quality.merge(raw_quality[['animal','missing_values']].rename(columns={'missing_values':'raw_missing_values'}),on='animal')
+                if len(audit):
+                    counts=audit.assign(affected=audit.actual_action.ne('Retained'),interpolated=audit.actual_action.eq('Interpolated')).groupby('animal').agg(flagged_or_reviewed=('sample_id','size'),affected=('affected','sum'),interpolated=('interpolated','sum')).reset_index()
+                    quality=quality.merge(counts,on='animal',how='left')
+                    for field in ['flagged_or_reviewed','affected','interpolated']: quality[field]=quality[field].fillna(0).astype(int)
+                else:
+                    for field in ['flagged_or_reviewed','affected','interpolated']: quality[field]=0
+                quality['affected_pct']=quality.affected/quality.intervals*100
+                short_metric=metric.replace(' | ',' · ')+(' / usable min' if rate else '')
                 figs={'time_series':time_plot(ts,colors,phases,short_metric,start*60,end*60,band,individual,batch_mode),'whole_window':endpoint_plot(whole,colors,short_metric,batch_mode)}
-                if len(phase): figs['light_dark']=phase_plot(phase,colors,short_metric,rule,batch_mode)
+                if len(phase): figs['light_dark']=phase_plot(phase,colors,short_metric,effective_rule,batch_mode)
                 for i,r in enumerate(recording_list):
                     if i<10:
-                        figs[f'plate_{i+1}_assignments']=plate_map(selected,r,nr,nc,colors)
-                        figs[f'plate_{i+1}_endpoint']=heatmap(whole,r,nr,nc)
-                tables={'Descriptive':desc,'Pairwise':pairs,'Omnibus':omnibus,'QC':quality,'Assignments':selected}
-                pdf_tables={'Descriptive':desc,'Pairwise':pairs,'Omnibus':omnibus,'Group counts':selected.groupby(['recording','group','excluded'],dropna=False).size().rename('n').reset_index(),'Exclusions':selected.loc[selected.excluded,['recording','well','group','reason']],'QC summary':quality.groupby('recording').agg(wells=('well','count'),missing_values=('missing_values','sum'),gap_seconds=('gap_seconds','sum')).reset_index()}
-                pdf=report(figs,{**settings,'aggregation':rule,'note':'Holm correction across displayed endpoints within this metric; CI unadjusted; batch descriptions are larva-level. Full QC and assignments in XLSX/CSV.'},pdf_tables)
-                artifact=bundle(figs,ts,whole,phase,tables,config,pdf,rule,batch_mode)
+                        figs[f'plate_{i+1}_assignments']=plate_map(selected,r,nr,nc,colors,shape)
+                        figs[f'plate_{i+1}_endpoint']=heatmap(whole,r,nr,nc,shape)
+                tables={'Descriptive':desc,'Pairwise':pairs,'Omnibus':omnibus,'QC':quality,'Assignments':selected,'Artifact_candidates':flags,'Artifact_audit':audit}
+                if len(audit) and audit.actual_action.ne('Retained').any():
+                    raw_ts,raw_whole,raw_phase=analyze(data,selected,metric,rule,start*60,end*60,bin_min*60,phases,min_cov,rate)
+                    raw_desc,raw_pairs,raw_omni=statistics(raw_whole,raw_phase,effective_rule,method,overall,batch_mode)
+                    comparison=whole.merge(raw_whole[['animal','value','observed_fraction']].rename(columns={'value':'raw_endpoint','observed_fraction':'raw_observed_fraction'}),on='animal',how='outer')
+                    comparison['corrected_minus_raw']=comparison.value-comparison.raw_endpoint
+                    tables.update(Raw_vs_corrected=comparison,Raw_descriptive=raw_desc,Raw_pairwise=raw_pairs,Raw_omnibus=raw_omni,Raw_time_long=raw_ts,Raw_phase_long=raw_phase)
+                    figs['raw_time_series']=time_plot(raw_ts,colors,phases,short_metric+' (raw)',start*60,end*60,band,individual,batch_mode)
+                pdf_tables={'Descriptive':desc,'Pairwise':pairs,'Omnibus':omnibus,'Group counts':selected.groupby(['recording','group','excluded'],dropna=False).size().rename('n').reset_index(),'Exclusions':selected.loc[selected.excluded,['recording','well','group','reason']],'QC summary':quality.groupby('recording',observed=True).agg(wells=('well','count'),missing_values=('missing_values','sum'),gap_seconds=('gap_seconds','sum')).reset_index()}
+                pdf_settings={**settings,'artifact':{k:v for k,v in settings['artifact'].items() if k!='decisions'},'manual_artifact_overrides':len(decisions),'artifact_candidates':len(flags),'changed_intervals':int(audit.actual_action.ne('Retained').sum())}
+                pdf=report(figs,{**pdf_settings,'aggregation':effective_rule,'note':'Holm correction across displayed endpoints within this metric; CI unadjusted; batch descriptions are larva-level. Full QC and assignments in XLSX/CSV.'},pdf_tables)
+                artifact=bundle(figs,ts,whole,phase,tables,config,pdf,effective_rule,batch_mode)
                 # Render once, keep only bytes and summary tables in session.
                 images={}
                 for name,fig in figs.items():
@@ -212,7 +248,7 @@ with analysis_tab:
     out=st.session_state.get('output')
     if out and out['config']==config:
         st.subheader('Results')
-        st.caption(f"{out['complete']} / {out['assigned']} assigned larvae had complete endpoint coverage. Time-series n may vary by bin.")
+        st.caption(f"{out['complete']} / {out['assigned']} assigned larvae met endpoint coverage requirements. Time-series n may vary by bin.")
         for name,img in out['images'].items():
             st.markdown('**'+name.replace('_',' ').title()+'**'); st.image(img)
         st.subheader('Statistical results')
