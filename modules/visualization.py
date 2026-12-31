@@ -61,18 +61,29 @@ def phase_plot(d,colors,metric,rule,batch_mode=False):
     if ax.get_legend_handles_labels()[0]: ax.legend(frameon=False)
     return fig
 
-def heatmap(d,recording,rows,cols):
+def heatmap(d,recording,rows,cols,shape='Square'):
     fig,ax=plt.subplots(figsize=(8,4),layout='constrained')
     arr=np.full((rows,cols),np.nan)
     for _,r in d[d.recording==recording].iterrows():
         y=ord(r.well[0])-65; x=int(r.well[1:])-1
         if 0<=y<rows and 0<=x<cols: arr[y,x]=r.value
-    img=ax.imshow(arr,cmap='viridis',aspect='equal'); fig.colorbar(img,ax=ax,shrink=.8,label='Endpoint')
+    from matplotlib.patches import Circle, Rectangle
+    from matplotlib.colors import Normalize
+    from matplotlib.cm import ScalarMappable
+    finite=arr[np.isfinite(arr)]; norm=Normalize(vmin=float(finite.min()) if len(finite) else 0,vmax=float(finite.max()) if len(finite) else 1)
+    cmap=plt.get_cmap('viridis')
+    for y in range(rows):
+        for x in range(cols):
+            color=cmap(norm(arr[y,x])) if np.isfinite(arr[y,x]) else '#e4e8eb'
+            patch=Rectangle((x-.42,y-.42),.84,.84,facecolor=color,edgecolor='white') if shape=='Square' else Circle((x,y),.42,facecolor=color,edgecolor='white')
+            ax.add_patch(patch)
+    ax.set(xlim=(-.5,cols-.5),ylim=(rows-.5,-.5),aspect='equal')
+    fig.colorbar(ScalarMappable(norm=norm,cmap=cmap),ax=ax,shrink=.8,label='Endpoint')
     ax.set_xticks(range(cols),range(1,cols+1)); ax.set_yticks(range(rows),[chr(65+r) for r in range(rows)])
     return fig
 
-def plate_map(assign,recording,rows,cols,colors):
-    from matplotlib.patches import Circle, Patch
+def plate_map(assign,recording,rows,cols,colors,shape="Round"):
+    from matplotlib.patches import Circle, Rectangle, Patch
     fig,ax=plt.subplots(figsize=(8,4.5),layout='constrained')
     sub=assign[assign.recording==recording].set_index('well')
     for y in range(rows):
@@ -84,7 +95,8 @@ def plate_map(assign,recording,rows,cols,colors):
                 label='×' if r.excluded else ''
                 edge='#64748b'
             else: color='#ffffff'; edge='#d9dfe3'; label=''
-            ax.add_patch(Circle((x,y),.36,facecolor=color,edgecolor=edge,lw=.8))
+            patch=Rectangle((x-.36,y-.36),.72,.72,facecolor=color,edgecolor=edge,lw=.8) if shape=='Square' else Circle((x,y),.36,facecolor=color,edgecolor=edge,lw=.8)
+            ax.add_patch(patch)
             if label: ax.text(x,y,label,ha='center',va='center',fontsize=14,color='#334155')
     ax.set(xlim=(-.6,cols-.4),ylim=(rows-.4,-.6),aspect='equal',title='Well assignment')
     ax.set_xticks(range(cols),range(1,cols+1)); ax.set_yticks(range(rows),[chr(65+i) for i in range(rows)])
